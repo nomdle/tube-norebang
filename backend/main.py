@@ -3,6 +3,7 @@ import re
 import json
 import hashlib
 import asyncio
+from pathlib import Path
 from typing import Dict, Any, Optional
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,12 +17,12 @@ from pipeline.lyrics import fetch_lyrics
 
 app = FastAPI(title="Tube-Norebang API", version="1.0.0")
 
-# CORS 설정
+# CORS 설정 (보안 강화: 와일드카드 Origin과 credentials=True 충돌 방지)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -34,6 +35,34 @@ app.mount("/cache", StaticFiles(directory=CACHE_DIR), name="cache")
 
 # 진행 상태 추적
 TASKS_STATUS: Dict[str, Dict[str, Any]] = {}
+
+# URL 및 입력값 보안 검증 (SSRF 및 인젝션 방어)
+YOUTUBE_URL_REGEX = re.compile(
+    r"^(https?://)?(www\.|m\.|music\.)?(youtube\.com/(watch\?v=|shorts/|embed/)|youtu\.be/)[a-zA-Z0-9_-]{11}(.*)?$"
+)
+
+def validate_youtube_url(url: str) -> None:
+    """유효한 YouTube 및 YouTube Music URL인지 엄격히 검증하여 SSRF 방어"""
+    if not url or not isinstance(url, str):
+        raise HTTPException(status_code=400, detail="유효한 URL을 입력해 주세요.")
+    url_clean = url.strip()
+    if not YOUTUBE_URL_REGEX.match(url_clean):
+        raise HTTPException(
+            status_code=400,
+            detail="유효한 YouTube 또는 YouTube Music 링크만 지원합니다 (예: https://www.youtube.com/watch?v=...)"
+        )
+
+def validate_safe_id(identifier: str) -> str:
+    """비디오 ID / 태스크 ID의 경로 탐색(Path Traversal) 공격 방어 검증"""
+    if not identifier or not re.match(r"^[a-zA-Z0-9_-]{1,64}$", identifier):
+        raise HTTPException(status_code=400, detail="유효하지 않은 식별자(ID) 형식입니다.")
+    
+    # Path Traversal 방어: 정규화된 절대 경로가 CACHE_DIR 내부인지 확인
+    resolved = (Path(CACHE_DIR) / identifier).resolve()
+    cache_resolved = Path(CACHE_DIR).resolve()
+    if not str(resolved).startswith(str(cache_resolved)):
+        raise HTTPException(status_code=400, detail="허용되지 않은 파일 경로 접근입니다.")
+    return identifier
 
 def get_video_id_from_url(url: str) -> str:
     """URL에서 즉시 YouTube Video ID를 파싱하거나 해시를 생성합니다 (0ms)."""
@@ -84,24 +113,29 @@ def get_cached_songs():
 
 @app.delete("/api/cached-songs/{video_id}")
 def delete_cached_song(video_id: str):
-    """특정 캐시 곡을 삭제합니다."""
-    target_folder = os.path.join(CACHE_DIR, video_id)
+    """특정 캐시 곡을 안전하게 삭제합니다 (Path Traversal 방지)."""
+    safe_id = validate_safe_id(video_id)
+    target_folder = os.path.join(CACHE_DIR, safe_id)
     if os.path.exists(target_folder):
         import shutil
         shutil.rmtree(target_folder, ignore_errors=True)
-        if video_id in TASKS_STATUS:
-            del TASKS_STATUS[video_id]
-        return {"success": True, "message": f"{video_id} 캐시가 삭제되었습니다."}
+        if safe_id in TASKS_STATUS:
+            del TASKS_STATUS[safe_id]
+        return {"success": True, "message": f"{safe_id} 캐시가 삭제되었습니다."}
     raise HTTPException(status_code=404, detail="Song not found")
 
 @app.get("/api/info")
 def get_info(url: str = Query(..., description="YouTube URL")):
+    validate_youtube_url(url)
     try:
         info = extract_video_info(url)
         video_id = info["id"]
-        meta_file = os.path.join(CACHE_DIR, video_id, "meta.json")
+        safe_id = validate_safe_id(video_id)
+        meta_file = os.path.join(CACHE_DIR, safe_id, "meta.json")
         is_cached = os.path.exists(meta_file)
         return {"success": True, "info": info, "is_cached": is_cached}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to fetch video info: {str(e)}")
 
@@ -203,13 +237,15 @@ def run_pipeline_task(task_id: str, url: str, video_id: str):
 
 @app.post("/api/process")
 def start_process(req: ProcessRequest, background_tasks: BackgroundTasks):
+    validate_youtube_url(req.url)
     try:
         # URL에서 0ms 만에 즉시 video_id 파싱
         video_id = get_video_id_from_url(req.url)
-        task_id = video_id
+        safe_id = validate_safe_id(video_id)
+        task_id = safe_id
 
         # 이미 완료된 캐시가 있는지 즉시 확인
-        meta_path = os.path.join(CACHE_DIR, video_id, "meta.json")
+        meta_path = os.path.join(CACHE_DIR, safe_id, "meta.json")
         if os.path.exists(meta_path):
             with open(meta_path, "r", encoding="utf-8") as f:
                 cached_data = json.load(f)
@@ -227,7 +263,7 @@ def start_process(req: ProcessRequest, background_tasks: BackgroundTasks):
             "progress": 5,
             "step": "분석 작업이 등록되었습니다. 시작합니다..."
         }
-        background_tasks.add_task(run_pipeline_task, task_id, req.url, video_id)
+        background_tasks.add_task(run_pipeline_task, task_id, req.url, safe_id)
 
         return {
             "task_id": task_id,
@@ -235,14 +271,17 @@ def start_process(req: ProcessRequest, background_tasks: BackgroundTasks):
             "progress": 5,
             "step": "작업이 등록되었습니다."
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/status/{task_id}")
 def check_status(task_id: str):
-    if task_id not in TASKS_STATUS:
+    safe_id = validate_safe_id(task_id)
+    if safe_id not in TASKS_STATUS:
         # 혹시 이미 디스크에 완료된 파일이 있는지 확인
-        meta_path = os.path.join(CACHE_DIR, task_id, "meta.json")
+        meta_path = os.path.join(CACHE_DIR, safe_id, "meta.json")
         if os.path.exists(meta_path):
             with open(meta_path, "r", encoding="utf-8") as f:
                 cached_data = json.load(f)
@@ -254,4 +293,4 @@ def check_status(task_id: str):
             }
         raise HTTPException(status_code=404, detail="Task not found")
 
-    return TASKS_STATUS[task_id]
+    return TASKS_STATUS[safe_id]
