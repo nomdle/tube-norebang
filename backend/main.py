@@ -171,7 +171,7 @@ def run_pipeline_task(task_id: str, url: str, video_id: str):
 
         # 5. 싱크 가사 사전 조회 (노이즈 필터링 기준선 확보)
         TASKS_STATUS[task_id] = {"status": "processing", "progress": 70, "step": "실시간 싱크 가사 연동 중..."}
-        lyrics = fetch_lyrics(info["title"], info.get("artist", ""))
+        lyrics = fetch_lyrics(info["title"], info.get("artist", ""), duration=info.get("duration", 0))
         lyrics_json_path = os.path.join(task_folder, "lyrics.json")
         with open(lyrics_json_path, "w", encoding="utf-8") as f:
             json.dump({"lyrics": lyrics}, f, ensure_ascii=False, indent=2)

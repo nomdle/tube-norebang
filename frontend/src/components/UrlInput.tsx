@@ -86,11 +86,11 @@ export const UrlInput: React.FC<UrlInputProps> = ({
   };
 
   return (
-    <div className="w-full max-w-3xl mx-auto space-y-8 animate-fade-in">
+    <div className="w-full max-w-3xl mx-auto my-auto space-y-6 sm:space-y-8 animate-fade-in">
       {/* 상단 메인 카드: URL 입력 */}
-      <div className="relative p-8 bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 rounded-3xl shadow-2xl">
+      <div className="relative p-5 sm:p-8 bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 rounded-3xl shadow-2xl">
         {/* 언어 선택 버튼 (우측 상단) */}
-        <div className="absolute top-6 right-6 flex items-center gap-1 bg-slate-800/90 p-1 rounded-2xl border border-slate-700/80 shadow-md">
+        <div className="absolute top-4 right-4 sm:top-6 sm:right-6 flex items-center gap-1 bg-slate-800/90 p-1 rounded-2xl border border-slate-700/80 shadow-md">
           <Globe className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-0.5" />
           <button
             type="button"
@@ -116,7 +116,7 @@ export const UrlInput: React.FC<UrlInputProps> = ({
           </button>
         </div>
 
-        <div className="text-center mb-8 pt-2">
+        <div className="text-center mb-8 pt-10 sm:pt-2">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-tr from-pink-500 to-indigo-600 mb-4 shadow-lg shadow-pink-500/20">
             <Music className="w-8 h-8 text-white" />
           </div>
@@ -202,7 +202,7 @@ export const UrlInput: React.FC<UrlInputProps> = ({
       </div>
 
       {/* 하단 섹션: 캐시된 곡 목록 (내 노래방 보관함) */}
-      <div className="p-8 bg-slate-900/70 backdrop-blur-md border border-slate-800 rounded-3xl shadow-xl">
+      <div className="p-5 sm:p-8 bg-slate-900/70 backdrop-blur-md border border-slate-800 rounded-3xl shadow-xl">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2">
             <Disc3 className="w-5 h-5 text-pink-400 animate-spin-slow" />
@@ -265,7 +265,7 @@ export const UrlInput: React.FC<UrlInputProps> = ({
                   type="button"
                   onClick={(e) => handleDeleteCache(e, song.id)}
                   title="Delete"
-                  className="opacity-0 group-hover:opacity-100 p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer"
+                  className="opacity-100 md:opacity-0 md:group-hover:opacity-100 p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>

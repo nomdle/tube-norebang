@@ -264,9 +264,11 @@ export function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-pink-500 selection:text-white">
+    <div className={`${
+      screen === 'karaoke' ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+    } w-full bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-pink-500 selection:text-white`}>
       {/* 상단 슬림 네비게이션 */}
-      <header className="w-full border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-md px-5 py-2 flex items-center justify-between flex-shrink-0">
+      <header className="sticky top-0 z-30 w-full border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-md px-5 py-2 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-3">
           {screen !== 'input' && (
             <button
@@ -326,7 +328,7 @@ export function App() {
       <main className={`flex-1 min-h-0 w-full mx-auto flex flex-col transition-all ${
         screen === 'karaoke'
           ? 'max-w-[98vw] 2xl:max-w-[1760px] p-2 md:p-3 gap-2 overflow-hidden'
-          : 'max-w-4xl p-4 md:p-8 overflow-y-auto items-center justify-center'
+          : 'max-w-4xl p-4 md:p-8 items-center'
       }`}>
         {screen === 'input' && (
           <UrlInput
@@ -411,7 +413,7 @@ export function App() {
         )}
 
         {screen === 'result' && songData && (
-          <div className="w-full max-w-lg p-8 bg-slate-900/90 backdrop-blur-xl border border-slate-700 rounded-3xl shadow-2xl text-center space-y-6 animate-scale-up">
+          <div className="w-full max-w-lg my-auto p-8 bg-slate-900/90 backdrop-blur-xl border border-slate-700 rounded-3xl shadow-2xl text-center space-y-6 animate-scale-up">
             <h2 className="text-3xl font-black text-white">{t.resultTitle}</h2>
             <p className="text-slate-400">{songData.title}</p>
 

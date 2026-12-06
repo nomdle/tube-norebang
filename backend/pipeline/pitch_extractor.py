@@ -1,7 +1,11 @@
 import os
 import json
-import math
-from typing import List, Dict, Any, Optional
+import heapq
+import itertools
+from typing import List, Dict, Any, Optional, Tuple
+
+import numpy as np
+import soundfile as sf
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -15,6 +19,72 @@ def midi_to_freq(midi_number: float) -> float:
     """MIDI 번호를 주파수(Hz)로 변환합니다."""
     return 440.0 * (2.0 ** ((midi_number - 69.0) / 12.0))
 
+def _load_vocal_rms_profile(vocals_wav_path: str) -> Tuple[Optional[np.ndarray], int, float]:
+    """보컬 WAV를 모노로 로드하고 적응형 RMS 노이즈 임계값을 계산합니다."""
+    try:
+        audio, sr = sf.read(vocals_wav_path, dtype="float32", always_2d=False)
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        if audio.size == 0 or sr <= 0:
+            return None, 0, 0.005
+
+        hop = max(1, int(0.1 * sr))
+        usable = (audio.size // hop) * hop
+        if usable > 0:
+            frames = audio[:usable].reshape(-1, hop)
+            frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+            p95_rms = float(np.percentile(frame_rms, 95))
+        else:
+            p95_rms = float(np.sqrt(np.mean(audio * audio)))
+
+        rms_floor = max(0.005, p95_rms * 0.05) if p95_rms > 0 else 0.005
+        return audio, sr, rms_floor
+    except Exception as e:
+        print(f"[BasicPitch] Warning: Failed to load vocal RMS profile: {e}")
+        return None, 0, 0.0
+
+def _resolve_overlaps(notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    한 시점에 하나의 주선율만 남도록 겹치는 노트를 정리합니다.
+    짧은 고조파/자음 피크가 긴 롱톤 노트를 자르더라도 뒷부분 꼬리를 보존합니다.
+    """
+    counter = itertools.count()
+    heap = [(n["start"], next(counter), dict(n)) for n in notes]
+    heapq.heapify(heap)
+
+    cleaned: List[Dict[str, Any]] = []
+    while heap:
+        _, _, n = heapq.heappop(heap)
+        if not cleaned or n["start"] >= cleaned[-1]["end"]:
+            if n["duration"] > 0.05:
+                cleaned.append(n)
+            continue
+
+        last = cleaned[-1]
+        if n["amplitude"] > last["amplitude"]:
+            orig_end = last["end"]
+            last["end"] = n["start"]
+            last["duration"] = round(last["end"] - last["start"], 3)
+            if last["duration"] <= 0.05:
+                cleaned.pop()
+            if n["duration"] > 0.05:
+                cleaned.append(n)
+            if orig_end - n["end"] > 0.06:
+                tail = dict(last)
+                tail["start"] = n["end"]
+                tail["end"] = orig_end
+                tail["duration"] = round(orig_end - n["end"], 3)
+                heapq.heappush(heap, (tail["start"], next(counter), tail))
+        else:
+            new_start = last["end"]
+            new_dur = round(n["end"] - new_start, 3)
+            if new_dur > 0.05:
+                n["start"] = new_start
+                n["duration"] = new_dur
+                heapq.heappush(heap, (n["start"], next(counter), n))
+
+    return cleaned
+
 def extract_melody_notes(
     vocals_wav_path: str,
     output_json_path: Optional[str] = None,
@@ -22,34 +92,47 @@ def extract_melody_notes(
 ) -> List[Dict[str, Any]]:
     """
     Spotify의 basic-pitch를 활용하여 보컬 트랙으로부터 멜로디 노트를 추출합니다.
-    잔여 악기 소리 및 가사 외 구간(전주/간주/후주) 잡음 노트를 스마트 필터링합니다.
+    보컬 음원 자체의 RMS 에너지 게이팅으로 무음/반주 누음 노이즈를 제거하고
+    부드러운 보컬과 롱톤 구간까지 빠짐없이 보존합니다.
     """
     from basic_pitch.inference import predict
     from basic_pitch import ICASSP_2022_MODEL_PATH
 
     print(f"[BasicPitch] Extracting clean melody notes from {vocals_wav_path}...")
-    
-    # onset_threshold, frame_threshold 상향으로 또렷한 보컬만 감지
+
+    # 조용한 벌스/가성/롱톤 보컬 누락을 막기 위해 민감도를 균형 있게 설정
     model_output, midi_data, note_events = predict(
         vocals_wav_path,
         ICASSP_2022_MODEL_PATH,
-        onset_threshold=0.6,
-        frame_threshold=0.45,
-        minimum_note_length=90, # 90ms 미만의 미세 지터 노이즈 제거
+        onset_threshold=0.42,
+        frame_threshold=0.22,
+        minimum_note_length=60,
         minimum_frequency=80.0,
         maximum_frequency=1200.0
     )
 
+    audio, sr, rms_floor = _load_vocal_rms_profile(vocals_wav_path)
+
     notes = []
     for event in note_events:
         start_time, end_time, pitch_midi, amplitude, pitch_bends = event
-        
-        # 1. 지속시간이 너무 짧거나 진폭이 미약한 잔여 악기 노이즈 필터링
-        if (end_time - start_time) < 0.09:
+
+        # 1. 극단적으로 짧은 지터 노이즈 및 미약한 신뢰도 제거
+        if (end_time - start_time) < 0.06:
             continue
-        if amplitude < 0.22: # 미세 반주 누음 및 잔향 컷오프
+        if amplitude < 0.10:
             continue
-            
+
+        # 2. 보컬 트랙 실제 RMS 에너지 검증 (전주/간주/후주 반주 누음 필터링)
+        if audio is not None and sr > 0:
+            s0 = max(0, int(start_time * sr))
+            s1 = min(audio.size, int(end_time * sr))
+            if s1 > s0:
+                seg = audio[s0:s1]
+                note_rms = float(np.sqrt(np.mean(seg * seg)))
+                if note_rms < rms_floor:
+                    continue
+
         midi_round = int(round(pitch_midi))
         notes.append({
             "start": round(float(start_time), 3),
@@ -61,62 +144,9 @@ def extract_melody_notes(
             "amplitude": round(float(amplitude), 3)
         })
 
-    # 시간순 정렬
+    # 시간순 정렬 및 겹치는 노트 정리 (가사 타임스탬프 기반 파괴적 삭제는 수행하지 않음)
     notes.sort(key=lambda x: x["start"])
-
-    # 2. 가사 타임스탬프 기반 전주/간주/후주 유령 노트 필터링
-    if lyrics and len(lyrics) > 0:
-        first_time = lyrics[0]["time"]
-        last_time = lyrics[-1]["time"]
-        filtered_by_lyrics = []
-
-        for n in notes:
-            # 첫 가사 시작 1.5초 전(전주) 제외
-            if n["end"] < first_time - 1.5:
-                continue
-            # 마지막 가사 6초 후(후주) 제외
-            if n["start"] > last_time + 6.0:
-                continue
-
-            # 개별 가사 라인 매칭 확인
-            in_range = False
-            for i, line in enumerate(lyrics):
-                c_time = line["time"]
-                n_time = lyrics[i + 1]["time"] if i + 1 < len(lyrics) else c_time + 6.0
-                valid_start = c_time - 1.0
-                valid_end = min(n_time, c_time + 5.5)
-
-                if n["start"] <= valid_end and n["end"] >= valid_start:
-                    in_range = True
-                    break
-
-            if in_range:
-                filtered_by_lyrics.append(n)
-        
-        notes = filtered_by_lyrics
-
-    # 3. 겹치는 노트 정리: 한 시점에 한 음만 부를 수 있도록 진폭이 큰 노트 우선 유지
-    cleaned_notes = []
-    for n in notes:
-        if not cleaned_notes:
-            cleaned_notes.append(n)
-            continue
-        last = cleaned_notes[-1]
-        if n["start"] < last["end"]:
-            if n["amplitude"] > last["amplitude"]:
-                last["end"] = n["start"]
-                last["duration"] = round(last["end"] - last["start"], 3)
-                if last["duration"] > 0.05:
-                    cleaned_notes.append(n)
-                else:
-                    cleaned_notes[-1] = n
-            else:
-                n["start"] = last["end"]
-                n["duration"] = round(n["end"] - n["start"], 3)
-                if n["duration"] > 0.05:
-                    cleaned_notes.append(n)
-        else:
-            cleaned_notes.append(n)
+    cleaned_notes = _resolve_overlaps(notes)
 
     if output_json_path:
         os.makedirs(os.path.dirname(output_json_path), exist_ok=True)

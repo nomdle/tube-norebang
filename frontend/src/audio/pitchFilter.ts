@@ -12,25 +12,25 @@ export function filterNotesByLyrics(notes: Note[], lyrics: LyricLine[]): Note[] 
   const firstLyricTime = lyrics[0].time;
   const lastLyricTime = lyrics[lyrics.length - 1].time;
 
-  return notes.filter((note) => {
-    // 1. 첫 가사 시작 1.2초 전(전주)의 노트는 완전히 제외
-    if (note.end < firstLyricTime - 1.2) {
+  const filtered = notes.filter((note) => {
+    // 1. 첫 가사 시작 1.5초 전(전주)의 노트는 제외
+    if (note.end < firstLyricTime - 1.5) {
       return false;
     }
 
-    // 2. 마지막 가사 5.5초 이후(후주)의 노트는 완전히 제외
-    if (note.start > lastLyricTime + 5.5) {
+    // 2. 마지막 가사 15초 이후(후주)의 노트는 제외 (엔딩 애드리브/롱톤 보존)
+    if (note.start > lastLyricTime + 15.0) {
       return false;
     }
 
-    // 3. 개별 가사 구간 매칭 확인 (가사 사이 간주 컷오프)
+    // 3. 개별 가사 구간 매칭 확인
+    // 긴 발라드 구절(8~15초)이나 롱톤이 잘리지 않도록 여유 있게 허용
     for (let i = 0; i < lyrics.length; i++) {
       const curTime = lyrics[i].time;
-      const nextTime = i + 1 < lyrics.length ? lyrics[i + 1].time : curTime + 6.0;
+      const nextTime = i + 1 < lyrics.length ? lyrics[i + 1].time : curTime + 15.0;
 
-      // 가사 시작 0.8초 전부터 ~ 다음 가사 직전 또는 최대 5초까지를 유효 가사 구간으로 인정
-      const validStart = curTime - 0.8;
-      const validEnd = Math.min(nextTime - 0.5, curTime + 5.2);
+      const validStart = curTime - 1.0;
+      const validEnd = Math.min(nextTime + 0.15, curTime + 16.0);
 
       if (note.start <= validEnd && note.end >= validStart) {
         return true;
@@ -40,4 +40,11 @@ export function filterNotesByLyrics(notes: Note[], lyrics: LyricLine[]): Note[] 
     // 가사 사이의 긴 쉼표/간주 구간에 고립된 노이즈 노트 제거
     return false;
   });
+
+  // 가사 타임스탬프가 영상(예: 긴 MV 인트로, 라이브)과 어긋나 노트가 과도하게 사라진 경우 원본 유지
+  if (notes.length >= 20 && filtered.length < notes.length * 0.25) {
+    return notes;
+  }
+
+  return filtered;
 }

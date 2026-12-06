@@ -24,7 +24,18 @@ def parse_lrc(lrc_text: str) -> List[Dict[str, Any]]:
     lines.sort(key=lambda x: x["time"])
     return lines
 
-def fetch_lyrics(title: str, artist: str = "") -> List[Dict[str, Any]]:
+def _pick_best_synced_lyrics(results: List[Dict[str, Any]], duration: int = 0) -> Optional[str]:
+    """검색 결과 중 곡 길이와 가장 잘 맞는 syncedLyrics를 선택합니다."""
+    synced_items = [item for item in results if item.get("syncedLyrics")]
+    if not synced_items:
+        return None
+    if duration > 0:
+        synced_items.sort(
+            key=lambda item: abs((item.get("duration") or duration) - duration)
+        )
+    return synced_items[0].get("syncedLyrics")
+
+def fetch_lyrics(title: str, artist: str = "", duration: int = 0) -> List[Dict[str, Any]]:
     """
     LRCLIB (오픈소스 가사 DB API)로부터 싱크 가사(.lrc)를 조회합니다.
     """
@@ -36,22 +47,18 @@ def fetch_lyrics(title: str, artist: str = "") -> List[Dict[str, Any]]:
         resp = requests.get(url, params=params, headers=headers, timeout=5)
         
         if resp.status_code == 200:
-            results = resp.json()
-            for item in results:
-                synced_lyrics = item.get("syncedLyrics")
-                if synced_lyrics:
-                    return parse_lrc(synced_lyrics)
+            synced_lyrics = _pick_best_synced_lyrics(resp.json(), duration=duration)
+            if synced_lyrics:
+                return parse_lrc(synced_lyrics)
 
         # 2차 시도: 곡명만으로 재검색 (괄호나 특수문자 제거 후)
         clean_title = re.sub(r'[\(\[].*?[\)\]]', '', title).strip()
         params = {"track_name": clean_title}
         resp = requests.get(url, params=params, headers=headers, timeout=5)
         if resp.status_code == 200:
-            results = resp.json()
-            for item in results:
-                synced_lyrics = item.get("syncedLyrics")
-                if synced_lyrics:
-                    return parse_lrc(synced_lyrics)
+            synced_lyrics = _pick_best_synced_lyrics(resp.json(), duration=duration)
+            if synced_lyrics:
+                return parse_lrc(synced_lyrics)
                     
     except Exception as e:
         print(f"[LRCLIB] Warning: Failed to fetch lyrics: {e}")
